@@ -4,10 +4,15 @@ from collections import defaultdict
 # Each bucket is a (min_rating, max_rating) tuple (both ends inclusive).
 RATING_BUCKETS = [
     (800,  1199),
-    (1200, 1599),
-    (1600, 1999),
-    (2000, 2399),
-    (2400, 2999),
+    (1200, 1399),
+    (1400, 1599),
+    (1600, 1799),
+    (1800, 1999),
+    (2000, 2199),
+    (2200, 2399),
+    (2400, 2599),
+    (2600, 2799),
+    (2800, 2999),
     (3000, 5000),
 ]
 
@@ -90,7 +95,13 @@ def generate_tag_bucket_statistics(stats):
 
 def classify_tag_difficulty(tag_bucket_stats):
     """Classify each (tag, bucket) pair as weak or unexplored.
-    Results are sorted by the bucket's minimum rating (ascending)."""
+
+    Thresholds:
+    - unexplored : attempted fewer than 5 unique problems in this area
+    - weak       : attempted 5+ problems but solved less than 70% of them
+
+    Results are sorted by the bucket's minimum rating (ascending).
+    """
 
     weak_areas       = []
     unexplored_areas = []
@@ -102,12 +113,12 @@ def classify_tag_difficulty(tag_bucket_stats):
             attempts     = stats["attempts"]
             success_rate = stats["success_rate"]
 
-            # unexplored: too few attempts to judge
-            if attempts < 3:
+            # unexplored: too few unique problems tried to form a judgment
+            if attempts < 5:
                 unexplored_areas.append((tag, bucket))
 
-            # weak: tried enough times but success rate is low
-            elif attempts >= 5 and success_rate < 0.5:
+            # weak: enough exposure but consistently failing to solve
+            elif success_rate < 0.7:
                 weak_areas.append((tag, bucket))
 
     # sort by the bucket's minimum rating so output reads low → high
