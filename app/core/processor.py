@@ -4,7 +4,7 @@ def extract_problem_id(problem):
 
     if contest_id is None or index is None:
         return None
-    
+
     return f"{contest_id}-{index}"
 
 def process_submissions(submissions):
@@ -18,7 +18,7 @@ def process_submissions(submissions):
         problem = sub.get("problem")
         if not problem:
             continue
-            
+
         pid = extract_problem_id(problem)
 
         if pid is None:
@@ -38,20 +38,21 @@ def process_submissions(submissions):
             "COMPILATION_ERROR",
             "RUNTIME_ERROR",
             "PRESENTATION_ERROR",
-            "IDLENESS_LIMIT_EXCEEDED"
+            "IDLENESS_LIMIT_EXCEEDED",
+            "SKIPPED"
         ]:
             failed_attempts += 1
 
     return attempted, solved, failed_attempts, successful_attempts
-    
+
 def build_problem_map(problems):
 
     problem_map = {}
-    
+
     for p in problems:
 
         pid = extract_problem_id(p)
-        
+
         if not pid:
             continue
 

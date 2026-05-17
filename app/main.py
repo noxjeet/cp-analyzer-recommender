@@ -9,6 +9,12 @@ from core.processor import (
     build_problem_map
 )
 
+from core.analyzer import (
+    analyze_tag_difficulty,
+    generate_tag_bucket_statistics,
+    classify_tag_difficulty
+)
+
 
 
 ## HELPER FUNCTIONS ##
@@ -61,6 +67,27 @@ def print_sample_solved_problems(solved, problem_map, limit=10):
         if count >= limit:
             break
 
+def print_weak_areas(weak_areas):
+
+    print("\n====== WEAK AREAS (Tag + Difficulty) ======")
+
+    if not weak_areas:
+        print("No weak areas found.")
+        return
+
+    for tag, (low, high) in weak_areas:
+        print(f"- [{low}-{high}] {tag}")
+
+def print_unexplored_areas(unexplored_areas):
+
+    print("\n=== UNEXPLORED AREAS (Tag + Difficulty) ===")
+
+    if not unexplored_areas:
+        print("No unexplored areas found.")
+        return
+
+    for tag, (low, high) in unexplored_areas:
+        print(f"- [{low}-{high}] {tag}")
 
 ## MAIN FUNCTION ##
 def main():
@@ -115,6 +142,24 @@ def main():
 
     # Display output
     print_user_info(user_info)
+
+    # Analyze tags by difficulty bucket
+    tag_difficulty_stats = analyze_tag_difficulty(
+        attempted,
+        solved,
+        problem_map
+    )
+
+    tag_bucket_stats = generate_tag_bucket_statistics(
+        tag_difficulty_stats
+    )
+
+    weak_areas, unexplored_areas = classify_tag_difficulty(
+        tag_bucket_stats
+    )
+
+    print_weak_areas(weak_areas)
+    print_unexplored_areas(unexplored_areas)
 
     print_submission_stats(
         attempted,
