@@ -261,8 +261,20 @@ def classify_tag_difficulty(
         attempts = stats["attempts"] if stats else 0
         success_rate = stats["success_rate"] if stats else 0.0
 
-        # unexplored: too few unique problems tried to form a judgment
+        # unexplored: too few unique problems tried in this specific bucket
         if attempts < 5:
+            # Before labelling as "unexplored", check whether the user has already
+            # attempted this tag at STRICTLY HIGHER difficulty levels.
+            # If cumulative attempts at higher buckets >= mastery_threshold, the user
+            # has clearly explored this topic — just at harder problems.
+            # Recommending it at an easier level as "never explored" is misleading.
+            higher_attempts = sum(
+                s.get("attempts", 0)
+                for b, s in tag_bucket_stats.get(tag, {}).items()
+                if parse_bucket(b)[0] > low
+            )
+            if higher_attempts >= mastery_threshold:
+                continue  # explored at harder level — not truly unexplored
             unexplored_areas.append((tag, bucket))
 
         # weak: enough exposure but consistently failing to solve
