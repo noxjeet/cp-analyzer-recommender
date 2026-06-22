@@ -29,3 +29,12 @@ def get_problemset():
     if data["status"] != "OK":
         raise Exception(data.get("comment", "Error fetching problemset"))
     return data["result"]["problems"]
+
+def get_user_rating_history(handle):
+    url = f"{BASE_URL}/user.rating?handle={handle}"
+    response = requests.get(url)
+    data = response.json()
+
+    if data["status"] != "OK":
+        raise Exception(data.get("comment", "Error fetching user rating history"))
+    return data["result"]

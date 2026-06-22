@@ -56,9 +56,15 @@ def build_problem_map(problems):
         if not pid:
             continue
 
+        # Filter out '*special' tag as it has very little algorithmic significance
+        tags = [t for t in p.get("tags", []) if t != "*special" and not t.startswith("*")]
+
         problem_map[pid] = {
             "rating": p.get("rating"),
-            "tags": p.get("tags", [])
+            "tags": tags,
+            "name": p.get("name"),
+            "contestId": p.get("contestId"),
+            "index": p.get("index")
         }
 
     return problem_map
