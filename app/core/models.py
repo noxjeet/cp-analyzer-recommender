@@ -185,3 +185,54 @@ class LearningRoadmap:
     primary_focus: List[Tuple[str, str, float]] = field(default_factory=list)
     secondary_focus: List[Tuple[str, str, float]] = field(default_factory=list)
     avoid_for_now: List[Tuple[str, str, float]] = field(default_factory=list)
+
+
+# ── Phase 8 models ─────────────────────────────────────────────────────────────
+
+@dataclass
+class PracticeProblem:
+    """
+    A single problem in a generated practice session.
+
+    tier:
+      "Warmup"    – below target difficulty, confidence builder
+      "Core"      – at target difficulty, main work
+      "Challenge" – above target difficulty, stretch goal
+      "Sprint-A/B/C/D" – Mixed Sprint mode explicit slots
+    status: reserved for Phase 9 tracking. Always "PENDING" in Phase 8.
+    """
+    problem_id: str
+    name: str
+    rating: int
+    tags: List[str]
+    url: str
+    focus_tag: str
+    tier: str              # "Warmup" | "Core" | "Challenge" | "Sprint-A" | "Sprint-B" | "Sprint-C" | "Sprint-D"
+    reason: str            # Contextual coaching explanation
+    estimated_minutes: int  # Per-problem time estimate
+    status: str = "PENDING"  # Phase 9 placeholder
+
+
+@dataclass
+class PracticeSet:
+    """
+    A complete generated practice session.
+
+    mode:
+      CUSTOM    – user-specified tags + rating range
+      ROADMAP   – driven by Primary Focus tags from LearningRoadmap
+      GROWTH    – problems in the Growth Zone
+      RECOVERY  – problems in the Upper Strong Zone (rebuilds confidence)
+      SPRINT    – 4-problem contest simulation (A/B/C/D difficulty structure)
+
+    difficulty_curve: human-readable summary, e.g. "1500 → 1600 → 1700"
+    estimated_duration_minutes: sum of per-problem estimates
+    coaching_goal: one-line narrative explaining the purpose of this session
+    """
+    mode: str
+    target_difficulty: int
+    tags_targeted: List[str]
+    coaching_goal: str
+    problems: List[PracticeProblem]
+    difficulty_curve: str
+    estimated_duration_minutes: int

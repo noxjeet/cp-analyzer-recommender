@@ -1,20 +1,26 @@
 """
-recommender.py – Learning Gain-driven recommendation engine (Phase 7).
+recommender.py – Learning Gain-driven recommendation & practice engine (Phase 8).
 
 Scoring pipeline:
   1. Difficulty Fit Score  (S_fit):  how close the problem is to target difficulty
   2. Learning Gain Score   (S_gain): estimated educational yield for this tag+stage
   3. Final score = w_fit * S_fit + w_gain * S_gain
 
-Learning Gain per tag = BaseGain × Need
-  BaseGain  = TAG_BASE_PRIORITY(tag) × stage_multiplier(tag, stage_index)
-  RFI       = 1 - strength_score/100
-  Exposure  = 1 - min(1, attempts_at_or_above / 5)
-  Need      = 0.6×RFI + 0.4×Exposure
+Phase 8 additions:
+  - select_candidate_problems(): shared core pipeline used by both recommendations
+    and practice generation (avoids duplicate filter/score logic).
+  - _estimate_problem_duration(): per-problem time estimates by rating bracket.
+  - generate_practice_set(): 5-mode practice session builder with difficulty curves
+    (20% Warmup / 60% Core / 20% Challenge) and estimated session duration.
 
-Diversity cap: max 2 problems per primary tag.
-Total cap: configurable (default 10).
+Practice Modes:
+  CUSTOM    – user-selected tags + rating range + count
+  ROADMAP   – uses LearningRoadmap Primary Focus tags
+  GROWTH    – targets Growth Zone difficulty range
+  RECOVERY  – targets Upper Strong Zone (Reff-200 to Reff-100)
+  SPRINT    – 4-problem contest sim: A/B/C/D rating structure
 """
+import math
 import sys
 import os
 _app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,6 +38,9 @@ from core.models import (
     LearningStageProfile,
     LearningObjectiveProfile,
     TagStrength,
+    LearningRoadmap,
+    PracticeProblem,
+    PracticeSet,
 )
 
 # ── Constants ──────────────────────────────────────────────────────────────────
@@ -42,6 +51,11 @@ MAX_TOTAL    = 10
 # Scoring weights
 W_FIT  = 0.45
 W_GAIN = 0.55
+
+# Difficulty curve partition (Warmup / Core / Challenge)
+WARMUP_FRAC    = 0.20
+CORE_FRAC      = 0.60
+CHALLENGE_FRAC = 0.20
 
 
 # ── Learning Gain computation ──────────────────────────────────────────────────
@@ -156,7 +170,109 @@ def _build_coaching_reason(
         )
 
 
-# ── Problem filter ─────────────────────────────────────────────────────────────
+# ── Duration estimation ────────────────────────────────────────────────────────
+
+def _estimate_problem_duration(rating: int) -> int:
+    """
+    Estimate time (minutes) to solve a problem based on its rating bracket.
+
+    800–1200  → 15 min
+    1300–1500 → 25 min
+    1600–1800 → 40 min
+    1900+     → 60 min
+    """
+    if rating <= 1200:
+        return 15
+    elif rating <= 1500:
+        return 25
+    elif rating <= 1800:
+        return 40
+    else:
+        return 60
+
+
+# ── Shared Candidate Selection Pipeline ───────────────────────────────────────
+
+def select_candidate_problems(
+    problem_map: dict,
+    solved_set: set,
+    tag_strengths: Dict[str, Dict[int, "TagStrength"]],
+    rating_bucket_stats: dict,
+    stage_index: int,
+    target_difficulty: int,
+    filter_tags: Optional[List[str]] = None,
+    difficulty_range: Optional[Tuple[int, int]] = None,
+    user_rating: int = 0,
+) -> List[dict]:
+    """
+    Core shared candidate pipeline used by both generate_recommendations and
+    generate_practice_set.
+
+    Filters out solved / invalid problems, computes S_fit and S_gain for every
+    remaining candidate, and returns them as a list of score-dicts sorted by
+    combined score descending.
+
+    Each returned item:
+      {
+        "pid": str,
+        "problem": dict,
+        "s_fit": float,
+        "s_gain": float,
+        "score": float,
+        "focus_tag": str,
+        "learning_gain": float,
+      }
+    """
+    target_bucket = (target_difficulty // 100) * 100
+
+    # Derive effective difficulty window
+    if difficulty_range:
+        eff_min, eff_max = difficulty_range
+    else:
+        eff_min = max(800, target_difficulty - 200)
+        eff_max = target_difficulty + 200
+
+    candidates = []
+    for pid, problem in problem_map.items():
+        if pid in solved_set:
+            continue
+        rating = problem.get("rating")
+        if rating is None:
+            continue
+        if rating < eff_min or rating > eff_max:
+            continue
+        tags = problem.get("tags", [])
+        if filter_tags and not any(t in filter_tags for t in tags):
+            continue
+        # Block advanced tags for low-rated users
+        if any(t in ADVANCED_TAGS for t in tags) and user_rating < ADVANCED_TAG_RATING_GATE:
+            # Allow if explicitly requested in filter_tags
+            if not filter_tags or not any(t in ADVANCED_TAGS for t in filter_tags):
+                if all(t in ADVANCED_TAGS for t in tags):
+                    continue
+
+        s_fit = _difficulty_fit_score(rating, target_difficulty)
+        lg, focus_tag = _problem_learning_gain(
+            tags, stage_index, tag_strengths, rating_bucket_stats, target_bucket
+        )
+        s_gain = min(100.0, lg)
+        score = W_FIT * s_fit + W_GAIN * s_gain
+
+        candidates.append({
+            "pid": pid,
+            "problem": problem,
+            "s_fit": round(s_fit, 2),
+            "s_gain": round(s_gain, 2),
+            "score": round(score, 2),
+            "focus_tag": focus_tag,
+            "learning_gain": round(lg, 1),
+        })
+
+    candidates.sort(key=lambda x: x["score"], reverse=True)
+    return candidates
+
+
+# ── Problem filter (legacy helper, still used by practice modes) ───────────────
 
 def filter_problems(
     problem_map: dict,
@@ -211,11 +327,8 @@ def generate_recommendations(
     """
     Generate the final ranked, diverse, deduplicated recommendation list.
 
-    Phase 7 changes vs Phase 6:
-      - Scoring: S_fit + S_gain (Learning Gain-driven) replaces area_rank heuristic.
-      - target_difficulty comes from LearningObjectiveProfile when available.
-      - Coaching explanations instead of bare stat strings.
-      - filter_tags + difficulty_range for Phase 8 practice set generation.
+    Now delegates candidate scoring to select_candidate_problems() to
+    avoid duplicating filter/score logic with the practice generator.
 
     Returns list of (pid, problem, reason).
     """
@@ -324,3 +437,291 @@ def generate_recommendations(
             break
 
     return diverse[:limit]
+
+
+# ── Practice Set Generator ─────────────────────────────────────────────────────
+
+def _pick_one(
+    candidates: List[dict],
+    seen_pids: set,
+    tag_counts: dict,
+    max_per_tag: int,
+) -> Optional[dict]:
+    """
+    Pick the highest-scored unseen candidate respecting per-tag cap.
+    Returns None if no valid candidate exists.
+    """
+    for c in candidates:
+        if c["pid"] in seen_pids:
+            continue
+        if tag_counts.get(c["focus_tag"], 0) >= max_per_tag:
+            continue
+        return c
+    return None
+
+
+def generate_practice_set(
+    mode: str,
+    problem_map: dict,
+    solved_set: set,
+    tag_strengths: Dict[str, Dict[int, TagStrength]],
+    rating_bucket_stats: dict,
+    effective_rating: int,
+    stage: LearningStageProfile,
+    roadmap: LearningRoadmap,
+    user_rating: int,
+    count: int = 10,
+    custom_tags: Optional[List[str]] = None,
+    custom_rating_range: Optional[Tuple[int, int]] = None,
+) -> PracticeSet:
+    """
+    Build a complete practice session with difficulty curve and duration estimate.
+
+    Modes:
+      CUSTOM    – custom_tags + custom_rating_range + count
+      ROADMAP   – Primary Focus tags at effective_rating
+      GROWTH    – Growth Zone difficulty, Primary+Secondary tags
+      RECOVERY  – Upper Strong Zone (Reff-200 to Reff-100), all eligible tags
+      SPRINT    – 4-problem contest sim (A: Reff-200, B: Reff-100, C: Reff, D: Reff+100)
+
+    Difficulty Curve (non-SPRINT modes):
+      20% Warmup  → target - 100
+      60% Core    → target
+      20% Challenge → target + 100
+    """
+    stage_index = stage.stage_index
+
+    # ── Derive mode parameters ────────────────────────────────────────────────
+    if mode == "CUSTOM":
+        target = effective_rating
+        filter_tags = custom_tags or None
+        diff_range  = custom_rating_range
+        coaching_goal = (
+            f"Custom practice on {', '.join(t.title() for t in (custom_tags or []))} "
+            f"at ratings {diff_range[0]}–{diff_range[1]}." if diff_range and custom_tags
+            else "Custom practice session."
+        )
+        tags_targeted = custom_tags or []
+
+    elif mode == "ROADMAP":
+        target = effective_rating
+        primary_tags = [tag for tag, _, _ in roadmap.primary_focus]
+        filter_tags  = primary_tags if primary_tags else None
+        diff_range   = (max(800, target - 100), target + 200)
+        coaching_goal = (
+            f"Roadmap-driven session targeting your Primary Focus topics: "
+            f"{', '.join(t.title() for t in primary_tags[:3])}{'…' if len(primary_tags) > 3 else ''}."
+        )
+        tags_targeted = primary_tags
+
+    elif mode == "GROWTH":
+        target = stage.growth_zone_min
+        all_roadmap_tags = (
+            [tag for tag, _, _ in roadmap.primary_focus] +
+            [tag for tag, _, _ in roadmap.secondary_focus]
+        )
+        filter_tags = all_roadmap_tags if all_roadmap_tags else None
+        diff_range  = (stage.growth_zone_min, stage.growth_zone_max)
+        coaching_goal = (
+            f"Growth Zone practice at {stage.growth_zone_min}–{stage.growth_zone_max}. "
+            f"Push your rating ceiling."
+        )
+        tags_targeted = all_roadmap_tags
+
+    elif mode == "RECOVERY":
+        # Upper Strong Zone: Reff-200 to Reff-100
+        upper_strong_min = max(800, effective_rating - 200)
+        upper_strong_max = max(800, effective_rating - 100)
+        target     = upper_strong_max
+        filter_tags = None  # all eligible topics
+        diff_range  = (upper_strong_min, upper_strong_max)
+        coaching_goal = (
+            f"Recovery session targeting {upper_strong_min}–{upper_strong_max}. "
+            f"Rebuild your rhythm with familiar-but-not-trivial problems."
+        )
+        tags_targeted = []
+
+    elif mode == "SPRINT":
+        # Always 4 problems: A/B/C/D difficulty slots
+        slots = [
+            ("Sprint-A", max(800, effective_rating - 200)),
+            ("Sprint-B", max(800, effective_rating - 100)),
+            ("Sprint-C", effective_rating),
+            ("Sprint-D", effective_rating + 100),
+        ]
+        coaching_goal = (
+            f"Contest simulation sprint – 4 problems from "
+            f"{max(800, effective_rating - 200)} to {effective_rating + 100}."
+        )
+        tags_targeted = []
+        problems: List[PracticeProblem] = []
+        seen_pids: set = set()
+        difficulty_ratings = []
+
+        for tier_label, slot_rating in slots:
+            cands = select_candidate_problems(
+                problem_map=problem_map,
+                solved_set=solved_set,
+                tag_strengths=tag_strengths,
+                rating_bucket_stats=rating_bucket_stats,
+                stage_index=stage_index,
+                target_difficulty=slot_rating,
+                filter_tags=None,
+                difficulty_range=(max(800, slot_rating - 50), slot_rating + 50),
+                user_rating=user_rating,
+            )
+            picked = _pick_one(cands, seen_pids, {}, 999)
+            if picked is None:
+                # Widen range if no exact match
+                cands = select_candidate_problems(
+                    problem_map=problem_map,
+                    solved_set=solved_set,
+                    tag_strengths=tag_strengths,
+                    rating_bucket_stats=rating_bucket_stats,
+                    stage_index=stage_index,
+                    target_difficulty=slot_rating,
+                    filter_tags=None,
+                    difficulty_range=(max(800, slot_rating - 150), slot_rating + 150),
+                    user_rating=user_rating,
+                )
+                picked = _pick_one(cands, seen_pids, {}, 999)
+
+            if picked:
+                seen_pids.add(picked["pid"])
+                prob    = picked["problem"]
+                rating  = prob.get("rating", slot_rating)
+                contest = prob.get("contestId", "")
+                index   = prob.get("index", "")
+                url     = (
+                    f"https://codeforces.com/contest/{contest}/problem/{index}"
+                    if contest and index else ""
+                )
+                duration = _estimate_problem_duration(rating)
+                difficulty_ratings.append(rating)
+                problems.append(PracticeProblem(
+                    problem_id=picked["pid"],
+                    name=prob.get("name", "Unknown"),
+                    rating=rating,
+                    tags=prob.get("tags", []),
+                    url=url,
+                    focus_tag=picked["focus_tag"],
+                    tier=tier_label,
+                    reason=f"Contest slot {tier_label[-1]} – target rating ~{slot_rating}",
+                    estimated_minutes=duration,
+                ))
+
+        total_duration = sum(p.estimated_minutes for p in problems)
+        curve = " → ".join(str(r) for r in difficulty_ratings)
+        return PracticeSet(
+            mode="SPRINT",
+            target_difficulty=effective_rating,
+            tags_targeted=[],
+            coaching_goal=coaching_goal,
+            problems=problems,
+            difficulty_curve=curve,
+            estimated_duration_minutes=total_duration,
+        )
+
+    else:
+        raise ValueError(f"Unknown practice mode: {mode!r}")
+
+    # ── Non-SPRINT: difficulty curve partitioning ─────────────────────────────
+    n_warmup    = max(1, round(count * WARMUP_FRAC))
+    n_challenge = max(1, round(count * CHALLENGE_FRAC))
+    n_core      = max(1, count - n_warmup - n_challenge)
+
+    tier_specs = [
+        ("Warmup",    target - 100, n_warmup),
+        ("Core",      target,       n_core),
+        ("Challenge", target + 100, n_challenge),
+    ]
+
+    seen_pids: set = set()
+    tag_counts: dict = {}
+    MAX_PER_TAG_PRACTICE = max(2, count // max(1, len(tags_targeted)))
+
+    problems = []
+    difficulty_ratings = []
+
+    for tier_label, tier_target, tier_count in tier_specs:
+        t_range = (max(800, tier_target - 100), tier_target + 100)
+        cands = select_candidate_problems(
+            problem_map=problem_map,
+            solved_set=solved_set,
+            tag_strengths=tag_strengths,
+            rating_bucket_stats=rating_bucket_stats,
+            stage_index=stage_index,
+            target_difficulty=tier_target,
+            filter_tags=filter_tags,
+            difficulty_range=t_range if diff_range is None else (
+                max(diff_range[0], t_range[0]),
+                min(diff_range[1], t_range[1]),
+            ),
+            user_rating=user_rating,
+        )
+
+        added = 0
+        for c in cands:
+            if added >= tier_count:
+                break
+            picked = _pick_one([c], seen_pids, tag_counts, MAX_PER_TAG_PRACTICE)
+            if picked is None:
+                continue
+            seen_pids.add(picked["pid"])
+            tag_counts[picked["focus_tag"]] = tag_counts.get(picked["focus_tag"], 0) + 1
+
+            prob    = picked["problem"]
+            rating  = prob.get("rating", tier_target)
+            contest = prob.get("contestId", "")
+            index   = prob.get("index", "")
+            url     = (
+                f"https://codeforces.com/contest/{contest}/problem/{index}"
+                if contest and index else ""
+            )
+            duration = _estimate_problem_duration(rating)
+            difficulty_ratings.append(rating)
+            problems.append(PracticeProblem(
+                problem_id=picked["pid"],
+                name=prob.get("name", "Unknown"),
+                rating=rating,
+                tags=prob.get("tags", []),
+                url=url,
+                focus_tag=picked["focus_tag"],
+                tier=tier_label,
+                reason=_build_practice_reason(
+                    picked["focus_tag"], tier_label, picked["learning_gain"], mode
+                ),
+                estimated_minutes=duration,
+            ))
+            added += 1
+
+    # Sort by rating ascending (easier first)
+    problems.sort(key=lambda p: p.rating)
+    difficulty_ratings.sort()
+
+    total_duration = sum(p.estimated_minutes for p in problems)
+    curve = " → ".join(str(r) for r in difficulty_ratings)
+
+    return PracticeSet(
+        mode=mode,
+        target_difficulty=target,
+        tags_targeted=tags_targeted,
+        coaching_goal=coaching_goal,
+        problems=problems,
+        difficulty_curve=curve,
+        estimated_duration_minutes=total_duration,
+    )
+
+
+def _build_practice_reason(tag: str, tier: str, lg: float, mode: str) -> str:
+    """
+    Build a concise coaching reason for a practice problem.
+    """
+    if tier == "Warmup":
+        return f"Warmup – build confidence on {tag.title()} before the core work. (LG {int(lg)})"
+    elif tier == "Challenge":
+        return f"Challenge – push your {tag.title()} ceiling. (LG {int(lg)})"
+    else:
+        if mode == "RECOVERY":
+            return f"Recovery – familiar {tag.title()} problems to rebuild rhythm. (LG {int(lg)})"
+        return f"Core work – strengthen {tag.title()} at your target rating. (LG {int(lg)})"

@@ -11,7 +11,7 @@ app_dir = os.path.dirname(os.path.abspath(__file__))
 if app_dir not in sys.path:
     sys.path.append(app_dir)
 
-from services.analyzer_service import analyze_user
+from services.analyzer_service import analyze_user, create_practice_set
 from core.analyzer import parse_bucket
 import api
 
@@ -80,6 +80,23 @@ h2 { border-bottom: 1px solid #333; padding-bottom: 6px; }
 }
 .roadmap-tag .tname  { font-weight: 600; color: #e0e0e0; }
 .roadmap-tag .treason{ font-size: 0.75rem; color: #888; margin-top: 2px; }
+
+/* Practice tiers */
+.practice-header {
+    background: linear-gradient(135deg, #0d1b2a 0%, #1a2b3c 100%);
+    border-left: 4px solid #38bdf8;
+    border-radius: 6px;
+    padding: 14px 20px;
+    margin: 8px 0 16px 0;
+}
+.practice-header .ph-goal  { font-size: 1.0rem;  color: #e0e0e0; margin-bottom: 6px; }
+.practice-header .ph-meta  { font-size: 0.78rem; color: #888; }
+.practice-header .ph-meta b { color: #38bdf8; }
+
+.tier-warmup    { color: #60a5fa; font-size: 0.72rem; font-weight: 700; padding: 2px 7px; border-radius: 8px; background: #1e3a5c; border: 1px solid #2563eb; }
+.tier-core      { color: #4ade80; font-size: 0.72rem; font-weight: 700; padding: 2px 7px; border-radius: 8px; background: #14532d; border: 1px solid #16a34a; }
+.tier-challenge { color: #f87171; font-size: 0.72rem; font-weight: 700; padding: 2px 7px; border-radius: 8px; background: #3f1f1f; border: 1px solid #b91c1c; }
+.tier-sprint    { color: #fbbf24; font-size: 0.72rem; font-weight: 700; padding: 2px 7px; border-radius: 8px; background: #422006; border: 1px solid #d97706; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -93,6 +110,8 @@ if "analysis_data" not in st.session_state:
     st.session_state.analysis_data = None
 if "current_handle" not in st.session_state:
     st.session_state.current_handle = ""
+if "practice_set" not in st.session_state:
+    st.session_state.practice_set = None
 
 # ── Sidebar ────────────────────────────────────────────────────────────────────
 with st.sidebar:
@@ -440,7 +459,194 @@ else:
 
 st.divider()
 
-# ── SECTION 6 ─ Deep Dive (power-user data, collapsed) ────────────────────────
+# ── SECTION 6 ─ Practice Generator ──────────────────────────────────────────
+st.subheader("💪 Practice Generator")
+st.caption("Generate a complete practice session based on your coaching profile.")
+
+# All available tags from the problem map for multi-select
+_all_tags = sorted({
+    tag
+    for prob in data["problem_map"].values()
+    for tag in prob.get("tags", [])
+})
+
+pg_col_mode, pg_col_controls = st.columns([1, 2])
+
+with pg_col_mode:
+    practice_mode = st.selectbox(
+        "Practice Mode",
+        options=["ROADMAP", "GROWTH", "RECOVERY", "SPRINT", "CUSTOM"],
+        format_func=lambda m: {
+            "ROADMAP":  "🗺️  Roadmap Practice",
+            "GROWTH":   "🚀  Growth Zone",
+            "RECOVERY": "🔄  Recovery Session",
+            "SPRINT":   "⚡  Mixed Sprint (4-problem)",
+            "CUSTOM":   "⚙️  Custom Practice",
+        }[m],
+        help=(
+            "Roadmap: Primary Focus tags at your effective rating.\n"
+            "Growth Zone: Push your ceiling at the growth zone difficulty.\n"
+            "Recovery: Comfortable problems to rebuild confidence (rusty users).\n"
+            "Sprint: 4-problem contest simulation (A/B/C/D format).\n"
+            "Custom: You pick the tags, rating range, and count."
+        ),
+        id="practice_mode_select",
+    )
+
+with pg_col_controls:
+    if practice_mode == "CUSTOM":
+        ctrl1, ctrl2, ctrl3 = st.columns([2, 2, 1])
+        with ctrl1:
+            custom_tags = st.multiselect(
+                "Tags",
+                options=_all_tags,
+                default=[],
+                placeholder="Select one or more tags…",
+                id="pg_custom_tags",
+            )
+        with ctrl2:
+            custom_range = st.slider(
+                "Rating Range",
+                min_value=800,
+                max_value=3500,
+                value=(max(800, (eff_val or 1200) - 200), (eff_val or 1400) + 200),
+                step=100,
+                id="pg_custom_range",
+            )
+        with ctrl3:
+            custom_count = st.number_input(
+                "Count",
+                min_value=2,
+                max_value=30,
+                value=10,
+                step=1,
+                id="pg_count",
+            )
+        pg_tags      = custom_tags if custom_tags else None
+        pg_range     = custom_range
+        pg_count     = int(custom_count)
+
+    elif practice_mode == "SPRINT":
+        st.markdown(
+            f"**Fixed 4-problem set** mirroring Codeforces contest structure:\n"
+            f"A ({max(800, eff_val - 200)}) → B ({max(800, eff_val - 100)}) → C ({eff_val}) → D ({eff_val + 100})",
+        )
+        pg_tags  = None
+        pg_range = None
+        pg_count = 4
+
+    else:
+        pc1, pc2 = st.columns([3, 1])
+        with pc1:
+            mode_descs = {
+                "ROADMAP":  f"Topics: {', '.join(t.title() for t, _, _ in (roadmap.primary_focus or [])[:3]) or 'Primary Focus'}\u2002·\u2002Target: {eff_val}",
+                "GROWTH":   f"Rating window: {stage.growth_zone_min if stage else eff_val}–{stage.growth_zone_max if stage else eff_val + 200}  ·  Primary + Secondary tags",
+                "RECOVERY": f"Upper Strong Zone: {max(800, eff_val - 200)}–{max(800, eff_val - 100)}  ·  Rebuild rhythm",
+            }
+            st.markdown(f"<small style='color:#888'>{mode_descs.get(practice_mode, '')}</small>", unsafe_allow_html=True)
+        with pc2:
+            pg_count = st.number_input(
+                "Count",
+                min_value=2,
+                max_value=30,
+                value=10,
+                step=1,
+                id="pg_count_auto",
+            )
+        pg_tags  = None
+        pg_range = None
+        pg_count = int(pg_count)
+
+pg_col_gen, _ = st.columns([1, 4])
+with pg_col_gen:
+    generate_clicked = st.button(
+        "⚡ Generate Practice Set",
+        type="primary",
+        use_container_width=True,
+        id="pg_generate_btn",
+    )
+
+if generate_clicked:
+    try:
+        with st.spinner("Building your practice session…"):
+            ps = create_practice_set(
+                analysis_data=data,
+                mode=practice_mode,
+                count=pg_count,
+                custom_tags=pg_tags if practice_mode == "CUSTOM" else None,
+                custom_rating_range=pg_range if practice_mode == "CUSTOM" else None,
+            )
+            st.session_state.practice_set = ps
+    except Exception as pg_err:
+        st.error(f"Practice generation failed: {pg_err}")
+        st.session_state.practice_set = None
+
+# Render persisted practice set
+ps = st.session_state.practice_set
+if ps:
+    # ── Session header banner ───────────────────────────────────────────────────
+    dur_h = ps.estimated_duration_minutes // 60
+    dur_m = ps.estimated_duration_minutes % 60
+    dur_str = f"{dur_h}h {dur_m}m" if dur_h else f"{dur_m} min"
+    curve_str = ps.difficulty_curve or "—"
+    tags_str  = ", ".join(t.title() for t in ps.tags_targeted[:4]) or "All topics"
+    if len(ps.tags_targeted) > 4:
+        tags_str += f" +{len(ps.tags_targeted) - 4} more"
+
+    st.markdown(
+        f"""<div class='practice-header'>
+            <div class='ph-goal'>📊 Today’s Practice Session – <b>{ps.mode}</b></div>
+            <div class='ph-goal' style='margin-top:4px'>{ps.coaching_goal}</div>
+            <div class='ph-meta' style='margin-top:8px'>
+                <b>⏱️ Estimated Duration: {dur_str}</b>
+                &nbsp;·&nbsp;
+                <b>{len(ps.problems)} problems</b>
+                &nbsp;·&nbsp;
+                Difficulty curve: <b>{curve_str}</b>
+                &nbsp;·&nbsp;
+                Topics: <b>{tags_str}</b>
+            </div>
+        </div>""",
+        unsafe_allow_html=True,
+    )
+
+    # ── Problem table ──────────────────────────────────────────────────────────
+    ps_rows = []
+    for p in ps.problems:
+        tier_css = {
+            "Warmup":    "tier-warmup",
+            "Core":      "tier-core",
+            "Challenge": "tier-challenge",
+        }.get(p.tier, "tier-sprint")
+        ps_rows.append({
+            "Tier": p.tier,
+            "Problem": p.problem_id,
+            "Name": p.name,
+            "Rating": p.rating,
+            "Focus Tag": p.focus_tag.title(),
+            "Est. Time": f"{p.estimated_minutes} min",
+            "Coaching Note": p.reason,
+            "Open": p.url,
+        })
+
+    df_ps = pd.DataFrame(ps_rows)
+    st.dataframe(
+        df_ps,
+        column_config={
+            "Open": st.column_config.LinkColumn(
+                "Open Problem",
+                help="Open on Codeforces",
+                display_text="Open ↗",
+            ),
+            "Rating": st.column_config.NumberColumn("Rating", format="%d"),
+        },
+        hide_index=True,
+        use_container_width=True,
+    )
+
+st.divider()
+
+# ── SECTION 7 ─ Deep Dive (power-user data, collapsed) ────────────────────────
 with st.expander("📋 Full Analysis Data", expanded=False):
     st.markdown("Raw weak/unexplored breakdown by rating bucket and rank bucket.")
 

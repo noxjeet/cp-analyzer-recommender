@@ -24,7 +24,7 @@ from core.analyzer import (
     compute_all_tag_strengths,
     build_learning_roadmap,
 )
-from core.recommender import generate_recommendations
+from core.recommender import generate_recommendations, generate_practice_set
 
 
 def analyze_user(handle, problemset=None, mastery_threshold=5):
@@ -188,3 +188,51 @@ def analyze_user(handle, problemset=None, mastery_threshold=5):
             "tag_strengths":    tag_strengths,
         },
     }
+
+
+# ── Phase 8: Practice Set Generator ───────────────────────────────────────────
+
+def create_practice_set(
+    analysis_data: dict,
+    mode: str,
+    count: int = 10,
+    custom_tags: list = None,
+    custom_rating_range: tuple = None,
+):
+    """
+    Build a PracticeSet from an already-analysed user's data dict.
+
+    Parameters
+    ──────────
+    analysis_data      – the dict returned by analyze_user()
+    mode               – one of: CUSTOM, ROADMAP, GROWTH, RECOVERY, SPRINT
+    count              – number of problems to generate (ignored for SPRINT)
+    custom_tags        – list of tag strings (CUSTOM mode only)
+    custom_rating_range – (min, max) tuple (CUSTOM mode only)
+
+    Returns PracticeSet
+    """
+    coaching     = analysis_data["coaching"]
+    stage        = coaching["stage"]
+    roadmap      = coaching["roadmap"]
+    tag_strengths = coaching["tag_strengths"]
+    eff_r        = coaching["effective_rating"]
+    problem_map  = analysis_data["problem_map"]
+    solved_set   = analysis_data["solved_problems"]
+    rating_bucket_stats = analysis_data["analysis"]["rating"]["stats"]
+    user_rating  = analysis_data["user_info"].get("rating", 0) or 0
+
+    return generate_practice_set(
+        mode=mode,
+        problem_map=problem_map,
+        solved_set=solved_set,
+        tag_strengths=tag_strengths,
+        rating_bucket_stats=rating_bucket_stats,
+        effective_rating=eff_r.effective_rating,
+        stage=stage,
+        roadmap=roadmap,
+        user_rating=user_rating,
+        count=count,
+        custom_tags=custom_tags,
+        custom_rating_range=custom_rating_range,
+    )
