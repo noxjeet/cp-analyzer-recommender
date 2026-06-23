@@ -106,16 +106,7 @@ with st.sidebar:
         placeholder="e.g. tourist",
     )
 
-    mastery_threshold = st.slider(
-        "Mastery Threshold",
-        min_value=1,
-        max_value=10,
-        value=5,
-        help=(
-            "Minimum solves in a difficulty bucket before it is considered mastered. "
-            "Lower = easier to be considered proficient. Higher = stricter."
-        ),
-    )
+    mastery_threshold = 5
 
     analyze_button = st.button("Analyse Profile ▶", use_container_width=True, type="primary")
 
@@ -445,7 +436,7 @@ if recs:
         use_container_width=True,
     )
 else:
-    st.success("No recommendations generated. Keep solving or adjust the mastery threshold!")
+    st.success("No recommendations generated. Keep solving problems on Codeforces to unlock new targets!")
 
 st.divider()
 
