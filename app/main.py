@@ -9,7 +9,20 @@ from core.processor import (
     build_problem_map
 )
 
+from core.analyzer import (
+    analyze_tag_difficulty,
+    generate_tag_bucket_statistics,
+    classify_tag_difficulty,
+    get_rating_bucket,
+    get_rank_bucket,
+    calculate_max_solved_rating,
+    get_existing_tag_buckets,
+    compute_tag_mastery
+)
 
+from core.recommender import (
+    generate_recommendations
+)
 
 ## HELPER FUNCTIONS ##
 def print_user_info(user_info):
@@ -61,6 +74,56 @@ def print_sample_solved_problems(solved, problem_map, limit=10):
         if count >= limit:
             break
 
+def format_bucket_display(bucket):
+    if isinstance(bucket, (tuple, list)) and len(bucket) == 3:
+        name, low, high = bucket
+        return f"{name} ({low}-{high})"
+    elif isinstance(bucket, (tuple, list)) and len(bucket) == 2:
+        return f"{bucket[0]}-{bucket[1]}"
+    return f"{bucket}"
+
+def print_weak_areas(weak_areas, title="WEAK AREAS (Tag + Difficulty)"):
+
+    print(f"\n====== {title} ======")
+
+    if not weak_areas:
+        print("No weak areas found.")
+        return
+
+    for tag, bucket in weak_areas:
+        print(f"- [{format_bucket_display(bucket)}] {tag}")
+
+def print_unexplored_areas(unexplored_areas, title="UNEXPLORED AREAS (Tag + Difficulty)", limit=15):
+
+    print(f"\n=== {title} ===")
+
+    if not unexplored_areas:
+        print("No unexplored areas found.")
+        return
+
+    displayed = unexplored_areas[:limit]
+    for tag, bucket in displayed:
+        print(f"- [{format_bucket_display(bucket)}] {tag}")
+
+    if len(unexplored_areas) > limit:
+        print(f"... and {len(unexplored_areas) - limit} more unexplored areas.")
+
+def print_recommendations(recommendations):
+
+    print("\n====== RECOMMENDED PROBLEMS ======\n")
+
+    if not recommendations:
+        print("No recommendations found.")
+        return
+
+    for pid, problem, reason in recommendations:
+
+        print(
+            f"{pid} | "
+            f"Rating: {problem['rating']} | "
+            f"Reason: {reason} | "
+            f"Tags: {problem['tags']}"
+        )
 
 ## MAIN FUNCTION ##
 def main():
@@ -116,6 +179,66 @@ def main():
     # Display output
     print_user_info(user_info)
 
+    # Calculate max solved rating per tag for suppression
+    max_solved_rating = calculate_max_solved_rating(solved, problem_map)
+    tag_mastery = compute_tag_mastery(solved, problem_map)
+
+    # 1. Analyze tags by individual rating buckets
+    rating_difficulty_stats = analyze_tag_difficulty(
+        attempted,
+        solved,
+        problem_map,
+        get_rating_bucket
+    )
+    rating_bucket_stats = generate_tag_bucket_statistics(
+        rating_difficulty_stats
+    )
+    existing_rating_buckets = get_existing_tag_buckets(problem_map, get_rating_bucket)
+
+    user_rating = user_info.get("rating", 0)
+
+    peak_rating = user_info.get("maxRating", user_rating)
+    rating_weak_areas, rating_unexplored_areas = classify_tag_difficulty(
+        tag_bucket_stats=rating_bucket_stats,
+        user_rating=user_rating,
+        peak_rating=peak_rating,
+        tag_mastery=tag_mastery,
+        existing_tag_buckets=existing_rating_buckets
+    )
+
+    # 2. Analyze tags by Codeforces rank-based buckets
+    rank_difficulty_stats = analyze_tag_difficulty(
+        attempted,
+        solved,
+        problem_map,
+        get_rank_bucket
+    )
+    rank_bucket_stats = generate_tag_bucket_statistics(
+        rank_difficulty_stats
+    )
+    existing_rank_buckets = get_existing_tag_buckets(problem_map, get_rank_bucket)
+
+    rank_weak_areas, rank_unexplored_areas = classify_tag_difficulty(
+        tag_bucket_stats=rank_bucket_stats,
+        user_rating=user_rating,
+        peak_rating=peak_rating,
+        tag_mastery=tag_mastery,
+        existing_tag_buckets=existing_rank_buckets
+    )
+
+    # Print analyses
+    print("\n==================================================")
+    print("        ANALYSIS BY INDIVIDUAL RATINGS            ")
+    print("==================================================")
+    print_weak_areas(rating_weak_areas, "WEAK AREAS (BY RATING)")
+    print_unexplored_areas(rating_unexplored_areas, "UNEXPLORED AREAS (BY RATING)")
+
+    print("\n==================================================")
+    print("         ANALYSIS BY CODEFORCES RANKS             ")
+    print("==================================================")
+    print_weak_areas(rank_weak_areas, "WEAK AREAS (BY RANK)")
+    print_unexplored_areas(rank_unexplored_areas, "UNEXPLORED AREAS (BY RANK)")
+
     print_submission_stats(
         attempted,
         solved,
@@ -128,6 +251,16 @@ def main():
         problem_map
     )
 
+    recommendations = generate_recommendations(
+        weak_areas=rating_weak_areas if rating_weak_areas else rank_weak_areas,
+        unexplored_areas=rating_unexplored_areas if rating_unexplored_areas else rank_unexplored_areas,
+        rating_bucket_stats=rating_bucket_stats if rating_weak_areas else rank_bucket_stats,
+        problem_map=problem_map,
+        solved_set=solved,
+        user_rating=user_rating
+    )
+
+    print_recommendations(recommendations)
 
 if __name__ == "__main__":
     main()
