@@ -14,6 +14,11 @@ Phase 7 additions:
   TagStrength          – continuous strength score (0-100) per (tag, bucket)
   LearningRoadmap      – 3-tier topic priority roadmap
 
+Phase 8 additions:
+  PracticeProblem  – single problem in a generated session with PENDING/SOLVED/SKIPPED status
+  PracticeSet      – pure stateless collection of generated problems (coaching goals, curve)
+  PracticeSession  – wraps PracticeSet with persistence metadata and dynamic metric properties
+
 The streamlit UI receives plain dicts (via asdict()) so st.dataframe stays compatible.
 """
 from dataclasses import dataclass, field
@@ -199,7 +204,11 @@ class PracticeProblem:
       "Core"      – at target difficulty, main work
       "Challenge" – above target difficulty, stretch goal
       "Sprint-A/B/C/D" – Mixed Sprint mode explicit slots
-    status: reserved for Phase 9 tracking. Always "PENDING" in Phase 8.
+
+    status:
+      "PENDING"   – not yet attempted in this session
+      "SOLVED"    – successfully solved
+      "SKIPPED"   – intentionally skipped (won't count toward completion)
     """
     problem_id: str
     name: str
@@ -210,20 +219,23 @@ class PracticeProblem:
     tier: str              # "Warmup" | "Core" | "Challenge" | "Sprint-A" | "Sprint-B" | "Sprint-C" | "Sprint-D"
     reason: str            # Contextual coaching explanation
     estimated_minutes: int  # Per-problem time estimate
-    status: str = "PENDING"  # Phase 9 placeholder
+    status: str = "PENDING"  # "PENDING" | "SOLVED" | "SKIPPED"
 
 
 @dataclass
 class PracticeSet:
     """
-    A complete generated practice session.
+    A pure, stateless collection of generated problems.
 
     mode:
-      CUSTOM    – user-specified tags + rating range
-      ROADMAP   – driven by Primary Focus tags from LearningRoadmap
-      GROWTH    – problems in the Growth Zone
-      RECOVERY  – problems in the Upper Strong Zone (rebuilds confidence)
-      SPRINT    – 4-problem contest simulation (A/B/C/D difficulty structure)
+      CUSTOM       – user-specified tags + rating range
+      ROADMAP      – driven by Primary Focus tags from LearningRoadmap
+      GROWTH       – problems in the Growth Zone
+      RECOVERY     – problems in the Upper Strong Zone (rebuilds confidence)
+      SPRINT       – 4-problem contest simulation (A/B/C/D difficulty structure)
+      WEAK_TOPICS  – problems from the user's identified weak tags
+      MIXED_PRACTICE – balanced mix of weak, unexplored, and average topics
+      RATING_LADDER  – progressive difficulty ladder in steps of 100
 
     difficulty_curve: human-readable summary, e.g. "1500 → 1600 → 1700"
     estimated_duration_minutes: sum of per-problem estimates
@@ -236,3 +248,70 @@ class PracticeSet:
     problems: List[PracticeProblem]
     difficulty_curve: str
     estimated_duration_minutes: int
+
+
+@dataclass
+class PracticeSession:
+    """
+    A persisted practice session wrapping a PracticeSet with tracking metadata.
+
+    The source of truth for progress is always the statuses stored on each
+    PracticeProblem inside practice_set.problems.  All aggregate metrics
+    (solved_count, skipped_count, pending_count, completion_percent) are
+    derived dynamically from those statuses so they can never drift out of sync.
+
+    session_id          – UUID hex string (uuid.uuid4().hex)
+    session_name        – user-supplied label for the session
+    created_at          – ISO-8601 timestamp string of creation time
+    effective_rating_used – the user's effective rating at generation time;
+                            preserved so historical sessions stay meaningful
+    practice_set        – the underlying PracticeSet (contains all problems)
+    """
+    session_id: str
+    session_name: str
+    created_at: str
+    effective_rating_used: int
+    practice_set: PracticeSet
+
+    # ── Derived metrics (no stored counters — always recomputed from statuses) ──
+
+    @property
+    def solved_count(self) -> int:
+        return sum(1 for p in self.practice_set.problems if p.status == "SOLVED")
+
+    @property
+    def skipped_count(self) -> int:
+        return sum(1 for p in self.practice_set.problems if p.status == "SKIPPED")
+
+    @property
+    def pending_count(self) -> int:
+        return sum(1 for p in self.practice_set.problems if p.status == "PENDING")
+
+    @property
+    def completion_percent(self) -> float:
+        total = len(self.practice_set.problems)
+        if total == 0:
+            return 0.0
+        return round((self.solved_count / total) * 100.0, 1)
+
+    @property
+    def hardest_solved_rating(self) -> Optional[int]:
+        solved_ratings = [
+            p.rating for p in self.practice_set.problems if p.status == "SOLVED"
+        ]
+        return max(solved_ratings) if solved_ratings else None
+
+    @property
+    def avg_solved_rating(self) -> Optional[float]:
+        solved_ratings = [
+            p.rating for p in self.practice_set.problems if p.status == "SOLVED"
+        ]
+        return round(sum(solved_ratings) / len(solved_ratings), 1) if solved_ratings else None
+
+    @property
+    def estimated_remaining_minutes(self) -> int:
+        return sum(
+            p.estimated_minutes
+            for p in self.practice_set.problems
+            if p.status == "PENDING"
+        )

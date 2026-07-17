@@ -16,7 +16,8 @@ from core.analyzer import (
     get_rating_bucket,
     get_rank_bucket,
     calculate_max_solved_rating,
-    get_existing_tag_buckets
+    get_existing_tag_buckets,
+    compute_tag_mastery
 )
 
 from core.recommender import (
@@ -180,6 +181,7 @@ def main():
 
     # Calculate max solved rating per tag for suppression
     max_solved_rating = calculate_max_solved_rating(solved, problem_map)
+    tag_mastery = compute_tag_mastery(solved, problem_map)
 
     # 1. Analyze tags by individual rating buckets
     rating_difficulty_stats = analyze_tag_difficulty(
@@ -195,11 +197,13 @@ def main():
 
     user_rating = user_info.get("rating", 0)
 
+    peak_rating = user_info.get("maxRating", user_rating)
     rating_weak_areas, rating_unexplored_areas = classify_tag_difficulty(
-        rating_bucket_stats,
-        user_rating,
-        max_solved_rating,
-        existing_rating_buckets
+        tag_bucket_stats=rating_bucket_stats,
+        user_rating=user_rating,
+        peak_rating=peak_rating,
+        tag_mastery=tag_mastery,
+        existing_tag_buckets=existing_rating_buckets
     )
 
     # 2. Analyze tags by Codeforces rank-based buckets
@@ -215,10 +219,11 @@ def main():
     existing_rank_buckets = get_existing_tag_buckets(problem_map, get_rank_bucket)
 
     rank_weak_areas, rank_unexplored_areas = classify_tag_difficulty(
-        rank_bucket_stats,
-        user_rating,
-        max_solved_rating,
-        existing_rank_buckets
+        tag_bucket_stats=rank_bucket_stats,
+        user_rating=user_rating,
+        peak_rating=peak_rating,
+        tag_mastery=tag_mastery,
+        existing_tag_buckets=existing_rank_buckets
     )
 
     # Print analyses
@@ -247,10 +252,12 @@ def main():
     )
 
     recommendations = generate_recommendations(
-        rating_weak_areas if rating_weak_areas else rank_weak_areas,
-        rating_unexplored_areas if rating_unexplored_areas else rank_unexplored_areas,
-        problem_map,
-        solved
+        weak_areas=rating_weak_areas if rating_weak_areas else rank_weak_areas,
+        unexplored_areas=rating_unexplored_areas if rating_unexplored_areas else rank_unexplored_areas,
+        rating_bucket_stats=rating_bucket_stats if rating_weak_areas else rank_bucket_stats,
+        problem_map=problem_map,
+        solved_set=solved,
+        user_rating=user_rating
     )
 
     print_recommendations(recommendations)

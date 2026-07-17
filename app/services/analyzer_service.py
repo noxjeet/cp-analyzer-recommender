@@ -190,7 +190,7 @@ def analyze_user(handle, problemset=None, mastery_threshold=5):
     }
 
 
-# ── Phase 8: Practice Set Generator ───────────────────────────────────────────
+# ── Phase 8: Practice Set Generator ────────────────────────────────────────────────────
 
 def create_practice_set(
     analysis_data: dict,
@@ -200,27 +200,33 @@ def create_practice_set(
     custom_rating_range: tuple = None,
 ):
     """
-    Build a PracticeSet from an already-analysed user's data dict.
+    Build a PracticeSet from an already-analysed user’s data dict.
 
     Parameters
     ──────────
-    analysis_data      – the dict returned by analyze_user()
-    mode               – one of: CUSTOM, ROADMAP, GROWTH, RECOVERY, SPRINT
-    count              – number of problems to generate (ignored for SPRINT)
-    custom_tags        – list of tag strings (CUSTOM mode only)
+    analysis_data       – the dict returned by analyze_user()
+    mode                – one of: CUSTOM, ROADMAP, GROWTH, RECOVERY, SPRINT,
+                          WEAK_TOPICS, MIXED_PRACTICE, RATING_LADDER
+    count               – number of problems to generate (ignored for SPRINT)
+    custom_tags         – list of tag strings (CUSTOM mode only)
     custom_rating_range – (min, max) tuple (CUSTOM mode only)
 
     Returns PracticeSet
     """
     coaching     = analysis_data["coaching"]
+    analysis     = analysis_data["analysis"]
     stage        = coaching["stage"]
     roadmap      = coaching["roadmap"]
     tag_strengths = coaching["tag_strengths"]
     eff_r        = coaching["effective_rating"]
     problem_map  = analysis_data["problem_map"]
     solved_set   = analysis_data["solved_problems"]
-    rating_bucket_stats = analysis_data["analysis"]["rating"]["stats"]
+    rating_bucket_stats = analysis["rating"]["stats"]
     user_rating  = analysis_data["user_info"].get("rating", 0) or 0
+
+    # Provide weak / unexplored areas for the new session modes
+    weak_areas       = analysis["rating"]["weak_areas"]
+    unexplored_areas = analysis["rating"]["unexplored_areas"]
 
     return generate_practice_set(
         mode=mode,
@@ -235,4 +241,6 @@ def create_practice_set(
         count=count,
         custom_tags=custom_tags,
         custom_rating_range=custom_rating_range,
+        weak_areas=weak_areas,
+        unexplored_areas=unexplored_areas,
     )

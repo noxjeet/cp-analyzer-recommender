@@ -1,24 +1,30 @@
 """
-recommender.py – Learning Gain-driven recommendation & practice engine (Phase 8).
+recommender.py – Learning Gain-driven recommendation & practice engine.
 
-Scoring pipeline:
+Scoring pipeline
+───────────────
   1. Difficulty Fit Score  (S_fit):  how close the problem is to target difficulty
   2. Learning Gain Score   (S_gain): estimated educational yield for this tag+stage
-  3. Final score = w_fit * S_fit + w_gain * S_gain
+  3. Final score = w_fit × S_fit + w_gain × S_gain
 
-Phase 8 additions:
-  - select_candidate_problems(): shared core pipeline used by both recommendations
-    and practice generation (avoids duplicate filter/score logic).
-  - _estimate_problem_duration(): per-problem time estimates by rating bracket.
-  - generate_practice_set(): 5-mode practice session builder with difficulty curves
-    (20% Warmup / 60% Core / 20% Challenge) and estimated session duration.
+Key functions
+─────────────
+  select_candidate_problems() – shared filter+score pipeline used by both
+                                 recommendations and practice generation.
+  generate_recommendations()  – ranked, deduplicated recommendation list.
+  generate_practice_set()     – full practice session builder (8 modes).
+  _estimate_problem_duration() – per-problem time estimate by rating bracket.
 
-Practice Modes:
-  CUSTOM    – user-selected tags + rating range + count
-  ROADMAP   – uses LearningRoadmap Primary Focus tags
-  GROWTH    – targets Growth Zone difficulty range
-  RECOVERY  – targets Upper Strong Zone (Reff-200 to Reff-100)
-  SPRINT    – 4-problem contest sim: A/B/C/D rating structure
+Practice Modes
+──────────────
+  CUSTOM         – user-selected tags + rating range + count
+  ROADMAP        – LearningRoadmap Primary Focus tags at effective rating
+  GROWTH         – Growth Zone difficulty, Primary + Secondary tags
+  RECOVERY       – Upper Strong Zone (Reff-200 to Reff-100), all tags
+  SPRINT         – 4-problem contest simulation (A/B/C/D rating structure)
+  WEAK_TOPICS    – problems from the user's identified weak tags
+  MIXED_PRACTICE – balanced mix of weak, unexplored, and developing topics
+  RATING_LADDER  – progressive difficulty ladder, one problem per rung of 100
 """
 import math
 import sys
@@ -473,18 +479,23 @@ def generate_practice_set(
     count: int = 10,
     custom_tags: Optional[List[str]] = None,
     custom_rating_range: Optional[Tuple[int, int]] = None,
+    weak_areas: Optional[list] = None,
+    unexplored_areas: Optional[list] = None,
 ) -> PracticeSet:
     """
     Build a complete practice session with difficulty curve and duration estimate.
 
     Modes:
-      CUSTOM    – custom_tags + custom_rating_range + count
-      ROADMAP   – Primary Focus tags at effective_rating
-      GROWTH    – Growth Zone difficulty, Primary+Secondary tags
-      RECOVERY  – Upper Strong Zone (Reff-200 to Reff-100), all eligible tags
-      SPRINT    – 4-problem contest sim (A: Reff-200, B: Reff-100, C: Reff, D: Reff+100)
+      CUSTOM         – custom_tags + custom_rating_range + count
+      ROADMAP        – Primary Focus tags at effective_rating
+      GROWTH         – Growth Zone difficulty, Primary+Secondary tags
+      RECOVERY       – Upper Strong Zone (Reff-200 to Reff-100), all eligible tags
+      SPRINT         – 4-problem contest sim (A: Reff-200, B: Reff-100, C: Reff, D: Reff+100)
+      WEAK_TOPICS    – problems from the user's identified weak tags
+      MIXED_PRACTICE – balanced mix of weak, unexplored, and average topics
+      RATING_LADDER  – progressive difficulty ladder in steps of 100
 
-    Difficulty Curve (non-SPRINT modes):
+    Difficulty Curve (non-SPRINT, non-RATING_LADDER modes):
       20% Warmup  → target - 100
       60% Core    → target
       20% Challenge → target + 100
@@ -540,6 +551,128 @@ def generate_practice_set(
             f"Rebuild your rhythm with familiar-but-not-trivial problems."
         )
         tags_targeted = []
+
+    elif mode == "WEAK_TOPICS":
+        # Focus exclusively on tags the user is weak in
+        _weak_src = weak_areas or []
+        weak_tags = list(dict.fromkeys(tag for tag, _ in _weak_src))  # preserve order, deduplicate
+        target     = effective_rating
+        filter_tags = weak_tags if weak_tags else None
+        diff_range  = (max(800, effective_rating - 200), effective_rating + 200)
+        coaching_goal = (
+            f"Weak Topics session – targeting your {len(weak_tags)} weakest tag(s): "
+            f"{', '.join(t.title() for t in weak_tags[:4])}{'…' if len(weak_tags) > 4 else ''}."
+            if weak_tags else "Weak Topics session – no weak areas detected; showing growth-zone problems."
+        )
+        tags_targeted = weak_tags
+
+    elif mode == "MIXED_PRACTICE":
+        # Balanced mix: ⅓ weak, ⅓ unexplored, ⅓ average topics
+        _weak_src   = weak_areas or []
+        _unexp_src  = unexplored_areas or []
+        weak_tags   = list(dict.fromkeys(tag for tag, _ in _weak_src))
+        unexp_tags  = list(dict.fromkeys(tag for tag, _ in _unexp_src))
+        # "average" = tags in roadmap secondary focus that aren't already weak/unexplored
+        sec_tags    = [t for t, _, _ in roadmap.secondary_focus]
+        avg_tags    = [t for t in sec_tags if t not in weak_tags and t not in unexp_tags]
+        # Build target pool: interleave up to ⅓ from each group, then fill remainder
+        mixed_tags  = []
+        cap = max(1, count // 3)
+        for pool in (weak_tags, unexp_tags, avg_tags):
+            mixed_tags.extend(pool[:cap])
+        mixed_tags = list(dict.fromkeys(mixed_tags))  # deduplicate while preserving order
+        target      = effective_rating
+        filter_tags = mixed_tags if mixed_tags else None
+        diff_range  = (max(800, effective_rating - 200), effective_rating + 200)
+        coaching_goal = (
+            f"Mixed Practice – balanced coverage of weak, unexplored, and developing topics "
+            f"at ~{effective_rating}."
+        )
+        tags_targeted = mixed_tags
+
+    elif mode == "RATING_LADDER":
+        # Progressive difficulty: count steps of 100, centred near user's rating
+        step = 100
+        # Start below the user's rating so the session begins with a confidence-builder
+        start_rating = (max(800, effective_rating - (count // 2) * step) // step) * step
+        ladder_slots = [
+            (f"Rung-{i+1}", min(start_rating + i * step, 3500))
+            for i in range(count)
+        ]
+        coaching_goal = (
+            f"Rating Ladder – climb from {ladder_slots[0][1]} to {ladder_slots[-1][1]} "
+            f"in steps of {step}, one problem per rung."
+        )
+        tags_targeted = []
+
+        # Ladder mode is handled separately (one problem per rung, no tier partitioning)
+        seen_pids: set = set()
+        problems: List[PracticeProblem] = []
+        difficulty_ratings: List[int] = []
+
+        for rung_label, rung_rating in ladder_slots:
+            cands = select_candidate_problems(
+                problem_map=problem_map,
+                solved_set=solved_set,
+                tag_strengths=tag_strengths,
+                rating_bucket_stats=rating_bucket_stats,
+                stage_index=stage_index,
+                target_difficulty=rung_rating,
+                filter_tags=None,
+                difficulty_range=(max(800, rung_rating - 50), rung_rating + 50),
+                user_rating=user_rating,
+            )
+            picked = _pick_one(cands, seen_pids, {}, 999)
+            if picked is None:
+                # Widen range if no exact match
+                cands = select_candidate_problems(
+                    problem_map=problem_map,
+                    solved_set=solved_set,
+                    tag_strengths=tag_strengths,
+                    rating_bucket_stats=rating_bucket_stats,
+                    stage_index=stage_index,
+                    target_difficulty=rung_rating,
+                    filter_tags=None,
+                    difficulty_range=(max(800, rung_rating - 150), rung_rating + 150),
+                    user_rating=user_rating,
+                )
+                picked = _pick_one(cands, seen_pids, {}, 999)
+
+            if picked:
+                seen_pids.add(picked["pid"])
+                prob     = picked["problem"]
+                rating   = prob.get("rating", rung_rating)
+                contest  = prob.get("contestId", "")
+                index    = prob.get("index", "")
+                url      = (
+                    f"https://codeforces.com/contest/{contest}/problem/{index}"
+                    if contest and index else ""
+                )
+                duration = _estimate_problem_duration(rating)
+                difficulty_ratings.append(rating)
+                problems.append(PracticeProblem(
+                    problem_id=picked["pid"],
+                    name=prob.get("name", "Unknown"),
+                    rating=rating,
+                    tags=prob.get("tags", []),
+                    url=url,
+                    focus_tag=picked["focus_tag"],
+                    tier=rung_label,
+                    reason=f"{rung_label} – target rating ~{rung_rating} on the difficulty ladder.",
+                    estimated_minutes=duration,
+                ))
+
+        total_duration = sum(p.estimated_minutes for p in problems)
+        curve = " → ".join(str(r) for r in difficulty_ratings)
+        return PracticeSet(
+            mode="RATING_LADDER",
+            target_difficulty=effective_rating,
+            tags_targeted=[],
+            coaching_goal=coaching_goal,
+            problems=problems,
+            difficulty_curve=curve,
+            estimated_duration_minutes=total_duration,
+        )
 
     elif mode == "SPRINT":
         # Always 4 problems: A/B/C/D difficulty slots
